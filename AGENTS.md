@@ -28,3 +28,9 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Project rules
+
+- Attendance has no sign-in: tables and the `selfies` bucket are service-role only (RLS on, no policies), and every read or write goes through the public server functions in `src/lib/attendance.functions.ts`. Why: employees identify by NIK only, so the browser must never reach the data directly.
+- Attendance rules (working day in WIB, masuk-then-pulang order, office radius) live in `src/lib/attendance.ts` and are enforced again on the server. Why: the client check is only for display.
+- PWA is manifest-only (no service worker). Why: installability without offline caching risks in previews.
