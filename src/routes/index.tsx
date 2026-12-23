@@ -130,25 +130,29 @@ function Header({ storeName }: { storeName?: string }) {
     : " ";
 
   return (
-    <header className="rounded-b-[2rem] bg-(image:--gradient-hero) px-5 pt-[max(1.25rem,env(safe-area-inset-top))] pb-8 text-primary-foreground shadow-soft">
-      <div className="mx-auto max-w-md">
-        <div className="flex items-center gap-3">
-          <img src="/favicon.svg" alt="" className="size-10 rounded-xl" />
-          <div className="min-w-0">
-            <h1 className="truncate text-lg leading-tight font-extrabold tracking-tight">
-              Gajian Candu
-            </h1>
-            <p className="text-xs opacity-80">{storeName ?? "Portal absensi karyawan"}</p>
-          </div>
-        </div>
-        <div className="mt-6">
-          <p className="text-sm capitalize opacity-85">{date}</p>
-          <p className="mt-1 flex items-baseline gap-2">
-            <span className="text-5xl font-extrabold tracking-tight tabular-nums">{time}</span>
-            <span className="rounded-full bg-accent px-2 py-0.5 text-xs font-bold text-accent-foreground">
-              WIB
-            </span>
+    <header className="rounded-b-[2rem] bg-(image:--gradient-hero) px-5 pt-[max(1.25rem,env(safe-area-inset-top))] pb-10 text-primary-foreground shadow-soft">
+      <div className="relative mx-auto max-w-md">
+        <img
+          src="/logo-mark.png"
+          alt="Logo candulabs.id"
+          className="pointer-events-none absolute top-0 right-0 w-[6.75rem] select-none sm:w-[7.75rem]"
+        />
+        <div className="pr-[7.25rem] sm:pr-[8.25rem]">
+          <h1 className="pt-2 text-[1.75rem] leading-none font-extrabold tracking-tight text-white sm:text-[2rem]">
+            candulabs.id
+          </h1>
+          <p className="mt-1 truncate text-sm font-bold text-accent">
+            {storeName ?? "Absensi Karyawan"}
           </p>
+          <p className="mt-3 text-sm font-medium capitalize text-white/90">{date}</p>
+        </div>
+        <div className="mt-1 flex items-center gap-3">
+          <span className="text-[2.65rem] leading-none font-extrabold tracking-tight text-white tabular-nums sm:text-5xl">
+            {time}
+          </span>
+          <span className="mt-2 rounded-full bg-accent px-2.5 py-0.5 text-xs font-extrabold text-accent-foreground">
+            WIB
+          </span>
         </div>
       </div>
     </header>
