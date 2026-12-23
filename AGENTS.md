@@ -31,6 +31,6 @@ use the editor.
 
 ## Project rules
 
-- Attendance has no sign-in: tables and the `selfies` bucket are service-role only (RLS on, no policies), and every read or write goes through the public server functions in `src/lib/attendance.functions.ts`. Why: employees identify by NIK only, so the browser must never reach the data directly.
-- Attendance rules (working day in WIB, masuk-then-pulang order, office radius) live in `src/lib/attendance.ts` and are enforced again on the server. Why: the client check is only for display.
+- Attendance has no sign-in and uses the fixed Kasir Candu public API through `attendance.functions.ts` and `attendance.server.ts`, with a validated store ID from the URL and no local data fallback. Why: Kasir Candu owns employees, branches, and attendance.
+- The server re-reads shift and branch GPS settings before submitting; GPS must be required, anchored, and no wider than the portal's maximum radius. Kasir Candu enforces the actual distance. Why: the API does not expose anchor coordinates and client checks are not authoritative.
 - PWA is manifest-only (no service worker). Why: installability without offline caching risks in previews.

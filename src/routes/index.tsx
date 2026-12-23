@@ -12,6 +12,8 @@ import {
   RefreshCw,
   UserRound,
 } from "lucide-react";
+import { z } from "zod";
+import { gpsConfigurationError, STORE_PATTERN, type BranchGps } from "@/lib/kasir-candu";
 import { toast } from "sonner";
 
 import { SelfieCamera } from "@/components/SelfieCamera";
@@ -22,18 +24,40 @@ import { useGeolocation } from "@/hooks/use-geolocation";
 import {
   KIND_LABEL,
   NIK_PATTERN,
-  distanceMeters,
   formatDistance,
   formatWibTime,
   nextKind,
   type AttendanceKind,
-  type OfficeInfo,
   type TodayStatus,
 } from "@/lib/attendance";
-import { checkEmployee, submitAttendance } from "@/lib/attendance.functions";
+import { checkEmployee, getStore, submitAttendance } from "@/lib/attendance.functions";
 
 export const Route = createFileRoute("/")({
-  head: () => ({
+  validateSearch: z.object({ store: z.string().optional() }),
+  loaderDeps: ({ search }) => ({ store: search.store }),
+  loader: ({ deps }) =>
+    STORE_PATTERN.test(deps.store ?? "")
+      ? getStore({ data: { storeId: deps.store! } })
+      : Promise.resolve({
+          ok: false as const,
+          error:
+            "Link absensi tidak lengkap atau tidak valid. Minta link dengan parameter toko dari pemilik Kasir Candu.",
+        }),
+  errorComponent: () => (
+    <p role="alert" className="p-6">
+      Tidak dapat memuat toko. Muat ulang untuk mencoba lagi.
+    </p>
+  ),
+  notFoundComponent: () => <p className="p-6">Toko tidak ditemukan.</p>,
+  head: ({ loaderData }) => ({
+    links: [
+      {
+        rel: "manifest",
+        href: loaderData?.ok
+          ? `/api/public/manifest?store=${encodeURIComponent(loaderData.store.id)}`
+          : "/manifest.webmanifest",
+      },
+    ],
     meta: [
       { title: "Absen Karyawan — Gajian Candu" },
       {
@@ -54,20 +78,20 @@ export const Route = createFileRoute("/")({
   component: Index,
 });
 
-const NIK_STORAGE_KEY = "gajian-candu:nik";
-
 interface Employee {
   nik: string;
   name: string;
   position: string | null;
   today: TodayStatus;
-  office: OfficeInfo | null;
+  gps: BranchGps;
+  branchName: string;
+  storeName: string;
 }
 
 interface Receipt {
   kind: AttendanceKind;
   recordedAt: string;
-  distanceM: number;
+  distanceM: number | null;
   name: string;
   photo: string;
 }
@@ -82,7 +106,7 @@ function useNow() {
   return now;
 }
 
-function Header() {
+function Header({ storeName }: { storeName?: string }) {
   const now = useNow();
   const time = now
     ? new Intl.DateTimeFormat("id-ID", {
@@ -114,7 +138,7 @@ function Header() {
             <h1 className="truncate text-lg leading-tight font-extrabold tracking-tight">
               Gajian Candu
             </h1>
-            <p className="text-xs opacity-80">Portal absensi karyawan</p>
+            <p className="text-xs opacity-80">{storeName ?? "Portal absensi karyawan"}</p>
           </div>
         </div>
         <div className="mt-6">
@@ -154,16 +178,18 @@ function TodayCard({ today }: { today: TodayStatus }) {
 }
 
 function Index() {
+  const { store } = Route.useSearch();
+  return <AttendancePortal key={store ?? ""} />;
+}
+
+function AttendancePortal() {
+  const { store: storeId = "" } = Route.useSearch();
+  const storeResult = Route.useLoaderData();
   const [nik, setNik] = useState("");
   const [nikError, setNikError] = useState<string | null>(null);
   const [employee, setEmployee] = useState<Employee | null>(null);
   const [photo, setPhoto] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<Receipt | null>(null);
-
-  useEffect(() => {
-    const saved = window.localStorage.getItem(NIK_STORAGE_KEY);
-    if (saved) setNik(saved);
-  }, []);
 
   const kind = employee ? nextKind(employee.today) : null;
   const capturing = employee !== null && kind !== null && receipt === null;
@@ -173,13 +199,12 @@ function Index() {
   const submit = useServerFn(submitAttendance);
 
   const checkMutation = useMutation({
-    mutationFn: (value: string) => check({ data: { nik: value } }),
+    mutationFn: (value: string) => check({ data: { storeId, nik: value } }),
     onSuccess: (res, value) => {
       if (!res.found) {
-        setNikError("NIK tidak terdaftar. Periksa kembali atau hubungi admin.");
+        setNikError(res.error);
         return;
       }
-      window.localStorage.setItem(NIK_STORAGE_KEY, value);
       setEmployee({ nik: value, ...res });
     },
     onError: () => toast.error("Gagal memeriksa NIK. Periksa koneksi internet Anda."),
@@ -187,6 +212,8 @@ function Index() {
 
   const submitMutation = useMutation({
     mutationFn: (input: {
+      storeId: string;
+      kind: AttendanceKind;
       nik: string;
       photo: string;
       latitude: number;
@@ -205,9 +232,10 @@ function Index() {
 
   const onSubmitNik = (e: FormEvent) => {
     e.preventDefault();
+    if (!storeResult.ok) return;
     const value = nik.trim();
     if (!NIK_PATTERN.test(value)) {
-      setNikError("NIK hanya berisi angka, 3–20 digit.");
+      setNikError("NIK berisi 2–40 huruf, angka, titik, garis bawah, atau tanda hubung.");
       return;
     }
     setNikError(null);
@@ -221,17 +249,24 @@ function Index() {
     setNikError(null);
   };
 
-  const office = employee?.office ?? null;
-  const distance = geo.status === "ok" && office ? distanceMeters(geo, office) : null;
-  const inRange = distance !== null && office !== null && distance <= office.radiusM;
-  const canSubmit = capturing && photo !== null && geo.status === "ok" && inRange;
+  const gpsError = employee ? gpsConfigurationError(employee.gps) : null;
+  const canSubmit = capturing && photo !== null && geo.status === "ok" && gpsError === null;
 
   return (
     <div className="min-h-dvh bg-background pb-[max(2rem,env(safe-area-inset-bottom))]">
-      <Header />
+      <Header {...(storeResult.ok ? { storeName: storeResult.store.name } : {})} />
 
       <main className="mx-auto -mt-4 max-w-md px-4">
-        {!employee && (
+        {!storeResult.ok && (
+          <section
+            role="alert"
+            className="rounded-3xl border border-border bg-card p-5 shadow-soft"
+          >
+            <h2 className="text-xl font-bold">Link toko diperlukan</h2>
+            <p className="mt-2 text-sm text-muted-foreground">{storeResult.error}</p>
+          </section>
+        )}
+        {storeResult.ok && !employee && (
           <form
             onSubmit={onSubmitNik}
             className="rounded-3xl border border-border bg-card p-5 shadow-soft"
@@ -246,13 +281,13 @@ function Index() {
               <Input
                 id="nik"
                 name="nik"
-                inputMode="numeric"
+                inputMode="text"
                 autoComplete="off"
-                maxLength={20}
+                maxLength={40}
                 placeholder="Contoh: 1001"
                 value={nik}
                 onChange={(e) => {
-                  setNik(e.target.value.replace(/\D/g, ""));
+                  setNik(e.target.value);
                   setNikError(null);
                 }}
                 aria-invalid={nikError !== null}
@@ -303,7 +338,15 @@ function Index() {
               </Button>
             </div>
 
+            <p className="text-sm text-muted-foreground">
+              {employee.branchName} · Data dari Kasir Candu
+            </p>
             <TodayCard today={employee.today} />
+            {gpsError && (
+              <p role="alert" className="text-sm text-destructive">
+                {gpsError}
+              </p>
+            )}
 
             {kind === null ? (
               <div className="rounded-2xl bg-secondary p-4 text-center">
@@ -322,31 +365,16 @@ function Index() {
                       <div className="min-w-0 text-sm" aria-live="polite">
                         {geo.status === "ok" ? (
                           <>
-                            {distance !== null && office ? (
-                              <p
-                                className={
-                                  inRange
-                                    ? "font-bold text-success"
-                                    : "font-bold text-destructive"
-                                }
-                              >
-                                {inRange ? "Di area kantor" : "Di luar area kantor"} ·{" "}
-                                {formatDistance(distance)}
-                              </p>
-                            ) : (
-                              <p className="font-bold text-destructive">
-                                Lokasi kantor belum diatur
-                              </p>
-                            )}
+                            <p className="font-bold text-success">Lokasi GPS berhasil diperoleh</p>
+                            <p className="mt-1 text-xs text-muted-foreground">
+                              Jarak ke cabang diperiksa Kasir Candu saat absen dikirim (maksimal{" "}
+                              {employee.gps.radiusMeters <= 100 ? employee.gps.radiusMeters : 100}{" "}
+                              m).
+                            </p>
                             <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
                               {geo.latitude.toFixed(6)}, {geo.longitude.toFixed(6)} · akurasi ±
                               {Math.round(geo.accuracy)} m
                             </p>
-                            {!inRange && office && (
-                              <p className="mt-1 text-xs text-muted-foreground">
-                                Absen hanya bisa dalam jarak {office.radiusM} m dari kantor.
-                              </p>
-                            )}
                           </>
                         ) : geo.status === "error" ? (
                           <p className="font-medium text-destructive">{geo.message}</p>
@@ -372,8 +400,10 @@ function Index() {
                   className="h-14 w-full rounded-2xl text-base font-bold"
                   disabled={!canSubmit || submitMutation.isPending}
                   onClick={() => {
-                    if (!photo || geo.status !== "ok") return;
+                    if (!photo || !kind || geo.status !== "ok") return;
                     submitMutation.mutate({
+                      storeId,
+                      kind,
                       nik: employee.nik,
                       photo,
                       latitude: geo.latitude,
@@ -407,6 +437,7 @@ function Index() {
               Absen {KIND_LABEL[receipt.kind]} tercatat
             </h2>
             <p className="mt-1 text-muted-foreground">{receipt.name}</p>
+            <p className="mt-2 text-sm text-muted-foreground">Tersimpan di Kasir Candu</p>
             <p className="mt-4 text-5xl font-extrabold tracking-tight tabular-nums">
               {formatWibTime(receipt.recordedAt)}
             </p>
@@ -419,7 +450,9 @@ function Index() {
               />
               <p className="text-left text-sm text-muted-foreground">
                 <MapPin className="mr-1 inline size-4 text-primary" aria-hidden />
-                {formatDistance(receipt.distanceM)} dari kantor
+                {receipt.distanceM === null
+                  ? "Lokasi tercatat"
+                  : `${formatDistance(receipt.distanceM)} dari kantor`}
               </p>
             </div>
             <Button

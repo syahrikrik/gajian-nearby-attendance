@@ -1,152 +1,142 @@
-import { supabaseAdmin } from "@/integrations/supabase/client.server";
-import {
-  distanceMeters,
-  nextKind,
-  wibDateString,
-  type AttendanceKind,
-  type OfficeInfo,
-  type TodayStatus,
-} from "./attendance";
+import { z } from "zod";
+import { gpsConfigurationError, gpsSchema } from "./kasir-candu";
+import type { AttendanceKind, TodayStatus } from "./attendance";
 
-export type CheckResult =
-  | { found: false }
-  | {
-      found: true;
-      name: string;
-      position: string | null;
-      today: TodayStatus;
-      office: OfficeInfo | null;
-    };
+// Fixed destination: caller input must never determine the host or endpoint.
+const API_URL = "https://kasir.candulabs.id/api/public/gajian";
+const storeSchema = z.object({ id: z.string(), name: z.string() });
+const lookupSchema = z.object({
+  ok: z.literal(true),
+  store: storeSchema,
+  employee: z.object({
+    nik: z.string(),
+    fullName: z.string(),
+    position: z.string().nullable(),
+    branchName: z.string(),
+  }),
+  attendance: z.object({ checkInAt: z.string() }).nullable(),
+  gps: gpsSchema,
+});
+const receiptSchema = z.object({
+  ok: z.literal(true),
+  mode: z.enum(["check_in", "check_out"]),
+  timestamp: z.string().datetime({ offset: true }),
+  employeeName: z.string(),
+  distanceM: z.number().nonnegative().nullable(),
+});
 
-export type SubmitResult =
-  | { ok: true; kind: AttendanceKind; recordedAt: string; distanceM: number; name: string }
-  | { ok: false; error: string };
-
-async function findEmployee(nik: string) {
-  const { data, error } = await supabaseAdmin
-    .from("employees")
-    .select("id, full_name, position")
-    .eq("nik", nik)
-    .eq("is_active", true)
-    .maybeSingle();
-  if (error) throw new Error(error.message);
-  return data;
+async function requestKasir(body?: object, storeId?: string): Promise<unknown> {
+  try {
+    const response = await fetch(
+      body ? API_URL : `${API_URL}?store=${encodeURIComponent(storeId ?? "")}`,
+      {
+        method: body ? "POST" : "GET",
+        headers: { "Content-Type": "application/json" },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+        signal: AbortSignal.timeout(15000),
+        redirect: "error",
+        cache: "no-store",
+      },
+    );
+    const payload: unknown = await response.json();
+    if (!response.ok) {
+      // Forward only expected user-facing validation errors; hide internal provider details.
+      const error = z.object({ error: z.string() }).safeParse(payload);
+      if (
+        [400, 404, 409, 429].includes(response.status) &&
+        error.success &&
+        /^(NIK|Toko tidak|Anda |Belum ada|Jarak Anda|Lokasi GPS|Foto selfie|Terlalu banyak|Check-in sudah)/.test(
+          error.data.error,
+        )
+      ) {
+        return { ok: false, error: error.data.error };
+      }
+      return {
+        ok: false,
+        error: "Kasir Candu belum dapat melayani absensi. Hubungi pemilik atau coba lagi.",
+      };
+    }
+    return payload;
+  } catch {
+    return { ok: false, error: "Tidak dapat terhubung ke Kasir Candu. Coba lagi." };
+  }
 }
 
-async function getOffice(): Promise<OfficeInfo | null> {
-  const { data, error } = await supabaseAdmin
-    .from("office_locations")
-    .select("name, latitude, longitude, radius_m")
-    .eq("is_active", true)
-    .order("created_at", { ascending: true })
-    .limit(1)
-    .maybeSingle();
-  if (error) throw new Error(error.message);
-  if (!data) return null;
+function responseError(payload: unknown): string {
+  const parsed = z.object({ error: z.string() }).safeParse(payload);
+  return parsed.success
+    ? parsed.data.error
+    : "Respons Kasir Candu tidak sesuai. Coba lagi atau hubungi pemilik.";
+}
+
+export async function getKasirStore(storeId: string | undefined) {
+  if (!storeId)
+    return {
+      ok: false as const,
+      error:
+        "Link absensi tidak lengkap. Minta link dengan parameter toko dari pemilik Kasir Candu.",
+    };
+  const payload = await requestKasir(undefined, storeId);
+  const parsed = z.object({ ok: z.literal(true), store: storeSchema }).safeParse(payload);
+  if (!parsed.success) return { ok: false as const, error: responseError(payload) };
+  return { ok: true as const, store: parsed.data.store };
+}
+
+export async function checkEmployeeByNik(storeId: string, nik: string) {
+  const payload = await requestKasir({ action: "lookup_employee", storeId, nik });
+  const parsed = lookupSchema.safeParse(payload);
+  if (!parsed.success) return { found: false as const, error: responseError(payload) };
+  const { employee, attendance, gps, store } = parsed.data;
+  const today: TodayStatus = { masuk: attendance?.checkInAt ?? null, pulang: null };
   return {
-    name: data.name,
-    latitude: data.latitude,
-    longitude: data.longitude,
-    radiusM: data.radius_m,
+    found: true as const,
+    name: employee.fullName,
+    position: employee.position,
+    branchName: employee.branchName,
+    today,
+    gps,
+    storeName: store.name,
   };
 }
 
-async function getToday(employeeId: string, workDate: string): Promise<TodayStatus> {
-  const { data, error } = await supabaseAdmin
-    .from("attendance_records")
-    .select("kind, recorded_at")
-    .eq("employee_id", employeeId)
-    .eq("work_date", workDate);
-  if (error) throw new Error(error.message);
-  const today: TodayStatus = { masuk: null, pulang: null };
-  for (const row of data) {
-    if (row.kind === "masuk") today.masuk = row.recorded_at;
-    if (row.kind === "pulang") today.pulang = row.recorded_at;
-  }
-  return today;
-}
-
-export async function checkEmployeeByNik(nik: string): Promise<CheckResult> {
-  const employee = await findEmployee(nik);
-  if (!employee) return { found: false };
-  const [today, office] = await Promise.all([
-    getToday(employee.id, wibDateString(new Date())),
-    getOffice(),
-  ]);
-  return { found: true, name: employee.full_name, position: employee.position, today, office };
-}
-
-function decodeJpegDataUrl(dataUrl: string): Uint8Array | null {
-  const prefix = "data:image/jpeg;base64,";
-  if (!dataUrl.startsWith(prefix)) return null;
-  try {
-    const binary = atob(dataUrl.slice(prefix.length));
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
-    return bytes;
-  } catch {
-    return null;
-  }
-}
-
 export async function recordAttendance(input: {
+  storeId: string;
   nik: string;
+  kind: AttendanceKind;
   photo: string;
   latitude: number;
   longitude: number;
   accuracy: number | null;
-}): Promise<SubmitResult> {
-  const employee = await findEmployee(input.nik);
-  if (!employee) return { ok: false, error: "NIK tidak terdaftar." };
-
-  const office = await getOffice();
-  if (!office) return { ok: false, error: "Lokasi kantor belum diatur. Hubungi admin." };
-
-  const distanceM = distanceMeters(input, office);
-  if (distanceM > office.radiusM) {
+}) {
+  // Re-read provider state: never trust client GPS settings or shift state.
+  const employee = await checkEmployeeByNik(input.storeId, input.nik);
+  if (!employee.found) return { ok: false as const, error: employee.error };
+  const gpsError = gpsConfigurationError(employee.gps);
+  if (gpsError) return { ok: false as const, error: gpsError };
+  const expected = employee.today.masuk ? "pulang" : "masuk";
+  if (input.kind !== expected)
     return {
-      ok: false,
-      error: `Anda berada ${Math.round(distanceM)} m dari kantor. Absen hanya bisa dalam jarak ${office.radiusM} m.`,
+      ok: false as const,
+      error: "Status absensi berubah. Periksa NIK kembali sebelum mengirim.",
     };
+  if (!/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(input.photo)) {
+    return { ok: false as const, error: "Foto tidak valid. Silakan ambil ulang swafoto." };
   }
-
-  const now = new Date();
-  const workDate = wibDateString(now);
-  const kind = nextKind(await getToday(employee.id, workDate));
-  if (!kind) return { ok: false, error: "Absen masuk dan pulang hari ini sudah tercatat." };
-
-  const bytes = decodeJpegDataUrl(input.photo);
-  if (!bytes) return { ok: false, error: "Foto tidak valid. Silakan ambil ulang swafoto." };
-
-  const photoPath = `${workDate}/${input.nik}-${kind}-${crypto.randomUUID()}.jpg`;
-  const upload = await supabaseAdmin.storage
-    .from("selfies")
-    .upload(photoPath, bytes, { contentType: "image/jpeg" });
-  if (upload.error) {
-    console.error("selfie upload failed", upload.error);
-    return { ok: false, error: "Gagal menyimpan foto. Coba lagi." };
-  }
-
-  const { error } = await supabaseAdmin.from("attendance_records").insert({
-    employee_id: employee.id,
-    kind,
-    work_date: workDate,
-    photo_path: photoPath,
+  const payload = await requestKasir({
+    action: input.kind === "masuk" ? "check_in" : "check_out",
+    storeId: input.storeId,
+    nik: input.nik,
+    selfieData: input.photo,
     latitude: input.latitude,
     longitude: input.longitude,
-    accuracy_m: input.accuracy,
-    distance_m: distanceM,
-    recorded_at: now.toISOString(),
   });
-  if (error) {
-    await supabaseAdmin.storage.from("selfies").remove([photoPath]);
-    if (error.code === "23505") {
-      return { ok: false, error: "Absen ini sudah tercatat sebelumnya." };
-    }
-    console.error("attendance insert failed", error);
-    return { ok: false, error: "Gagal menyimpan absen. Coba lagi." };
-  }
-
-  return { ok: true, kind, recordedAt: now.toISOString(), distanceM, name: employee.full_name };
+  const parsed = receiptSchema.safeParse(payload);
+  if (!parsed.success) return { ok: false as const, error: responseError(payload) };
+  return {
+    ok: true as const,
+    kind: parsed.data.mode === "check_in" ? ("masuk" as const) : ("pulang" as const),
+    recordedAt: parsed.data.timestamp,
+    distanceM: parsed.data.distanceM,
+    name: parsed.data.employeeName,
+  };
 }

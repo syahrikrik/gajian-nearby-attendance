@@ -14,7 +14,7 @@ export interface OfficeInfo {
   radiusM: number;
 }
 
-export const NIK_PATTERN = /^\d{3,20}$/;
+export const NIK_PATTERN = /^[A-Za-z0-9._-]{2,40}$/;
 
 const WIB_OFFSET_MS = 7 * 60 * 60 * 1000;
 
