@@ -229,6 +229,7 @@ function AttendancePortal() {
         toast.error(res.error);
         return;
       }
+      setNik("");
       setReceipt({ ...res, photo: input.photo });
     },
     onError: () => toast.error("Gagal mengirim absen. Periksa koneksi internet Anda."),
@@ -247,6 +248,7 @@ function AttendancePortal() {
   };
 
   const reset = () => {
+    setNik("");
     setEmployee(null);
     setPhoto(null);
     setReceipt(null);
@@ -285,6 +287,7 @@ function AttendancePortal() {
               <Input
                 id="nik"
                 name="nik"
+                autoFocus
                 inputMode="text"
                 autoComplete="off"
                 maxLength={40}
